@@ -1,0 +1,382 @@
+import pygame
+import sys
+from enum import Enum
+
+# Инициализация Pygame
+pygame.init()
+
+# Константы
+SCREEN_WIDTH = 1200
+SCREEN_HEIGHT = 700
+FPS = 60
+
+# Цвета (RGB)
+BLACK = (0, 0, 0)
+WHITE = (255, 255, 255)
+RED = (255, 50, 50)
+BLUE = (50, 50, 255)
+GREEN = (50, 255, 50)
+YELLOW = (255, 255, 50)
+GRAY = (128, 128, 128)
+
+# Размеры объектов
+PADDLE_WIDTH = 15
+PADDLE_HEIGHT = 120
+BALL_SIZE = 20
+
+# Скорости
+PADDLE_SPEED = 7
+BALL_SPEED_X = 5
+BALL_SPEED_Y = 5
+
+class GameState(Enum):
+    MENU = 1
+    PLAYING = 2
+    GAME_OVER = 3
+    PAUSED = 4
+
+class Paddle:
+    def __init__(self, x, y, color, controls):
+        self.rect = pygame.Rect(x, y, PADDLE_WIDTH, PADDLE_HEIGHT)
+        self.color = color
+        self.controls = controls  # {'up': pygame.K_w, 'down': pygame.K_s}
+        self.score = 0
+        
+    def move(self, up_key, down_key, screen_height):
+        keys = pygame.key.get_pressed()
+        if keys[up_key] and self.rect.top > 0:
+            self.rect.y -= PADDLE_SPEED
+        if keys[down_key] and self.rect.bottom < screen_height:
+            self.rect.y += PADDLE_SPEED
+            
+    def draw(self, screen):
+        pygame.draw.rect(screen, self.color, self.rect)
+        
+    def reset_position(self, x, y):
+        self.rect.x = x
+        self.rect.y = y
+
+class Ball:
+    def __init__(self, x, y):
+        self.rect = pygame.Rect(x, y, BALL_SIZE, BALL_SIZE)
+        self.dx = BALL_SPEED_X
+        self.dy = BALL_SPEED_Y
+        self.color = WHITE
+        
+    def move(self):
+        self.rect.x += self.dx
+        self.rect.y += self.dy
+        
+    def draw(self, screen):
+        pygame.draw.ellipse(screen, self.color, self.rect)
+        
+    def reset(self, x, y):
+        self.rect.x = x
+        self.rect.y = y
+        self.dx = BALL_SPEED_X * (1 if self.dx > 0 else -1)
+        self.dy = BALL_SPEED_Y * (1 if self.dy > 0 else -1)
+        
+    def change_direction_x(self):
+        self.dx *= -1
+        # Увеличиваем скорость после каждого удара
+        self.dx *= 1.05
+        self.dy *= 1.05
+        
+    def change_direction_y(self):
+        self.dy *= -1
+
+class Particle:
+    def __init__(self, x, y, color):
+        self.x = x
+        self.y = y
+        self.color = color
+        self.size = 4
+        self.life = 30
+        self.vx = pygame.math.Vector2(0, 0)
+        self.vy = pygame.math.Vector2(0, 0)
+        
+    def update(self):
+        self.life -= 1
+        self.x += self.vx
+        self.y += self.vy
+        
+    def draw(self, screen):
+        if self.life > 0:
+            alpha = self.life / 30
+            pygame.draw.circle(screen, self.color, (int(self.x), int(self.y)), int(self.size * alpha))
+
+class Game:
+    def __init__(self):
+        self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+        pygame.display.set_caption("Pong Battle - Аркадная игра для двух игроков")
+        self.clock = pygame.time.Clock()
+        self.font_large = pygame.font.Font(None, 74)
+        self.font_medium = pygame.font.Font(None, 48)
+        self.font_small = pygame.font.Font(None, 36)
+        
+        # Звуки (имитация без реальных звуковых файлов)
+        self.sound_enabled = True
+        
+        # Создание объектов игры
+        self.player1 = Paddle(30, SCREEN_HEIGHT//2 - PADDLE_HEIGHT//2, BLUE, 
+                              {'up': pygame.K_w, 'down': pygame.K_s})
+        self.player2 = Paddle(SCREEN_WIDTH - 30 - PADDLE_WIDTH, 
+                              SCREEN_HEIGHT//2 - PADDLE_HEIGHT//2, RED,
+                              {'up': pygame.K_UP, 'down': pygame.K_DOWN})
+        self.ball = Ball(SCREEN_WIDTH//2 - BALL_SIZE//2, 
+                         SCREEN_HEIGHT//2 - BALL_SIZE//2)
+        
+        self.particles = []
+        self.state = GameState.MENU
+        self.winner = None
+        self.max_score = 5
+        
+        # Звуковые эффекты (используем pygame.mixer, если файлы есть)
+        # self.hit_sound = pygame.mixer.Sound("hit.wav")
+        # self.score_sound = pygame.mixer.Sound("score.wav")
+        
+    def handle_events(self):
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return False
+                
+            if event.type == pygame.KEYDOWN:
+                if self.state == GameState.MENU:
+                    if event.key == pygame.K_SPACE:
+                        self.start_game()
+                    elif event.key == pygame.K_ESCAPE:
+                        return False
+                        
+                elif self.state == GameState.PLAYING:
+                    if event.key == pygame.K_p:
+                        self.state = GameState.PAUSED
+                    elif event.key == pygame.K_ESCAPE:
+                        self.state = GameState.MENU
+                        
+                elif self.state == GameState.PAUSED:
+                    if event.key == pygame.K_p:
+                        self.state = GameState.PLAYING
+                    elif event.key == pygame.K_ESCAPE:
+                        self.state = GameState.MENU
+                        self.reset_game()
+                        
+                elif self.state == GameState.GAME_OVER:
+                    if event.key == pygame.K_SPACE:
+                        self.reset_game()
+                        self.start_game()
+                    elif event.key == pygame.K_ESCAPE:
+                        self.state = GameState.MENU
+                        self.reset_game()
+                        
+        return True
+        
+    def update(self):
+        if self.state != GameState.PLAYING:
+            return
+            
+        # Движение ракеток
+        self.player1.move(self.player1.controls['up'], 
+                         self.player1.controls['down'], 
+                         SCREEN_HEIGHT)
+        self.player2.move(self.player2.controls['up'], 
+                         self.player2.controls['down'], 
+                         SCREEN_HEIGHT)
+        
+        # Движение мяча
+        self.ball.move()
+        
+        # Столкновение с верхом и низом
+        if self.ball.rect.top <= 0 or self.ball.rect.bottom >= SCREEN_HEIGHT:
+            self.ball.change_direction_y()
+            self.create_particles(self.ball.rect.centerx, 
+                                self.ball.rect.centery, WHITE)
+        
+        # Столкновение с ракетками
+        if self.ball.rect.colliderect(self.player1.rect):
+            if self.ball.dx < 0:  # Мяч летит влево
+                self.ball.change_direction_x()
+                self.ball.rect.left = self.player1.rect.right
+                self.create_particles(self.ball.rect.centerx, 
+                                    self.ball.rect.centery, BLUE)
+                
+        if self.ball.rect.colliderect(self.player2.rect):
+            if self.ball.dx > 0:  # Мяч летит вправо
+                self.ball.change_direction_x()
+                self.ball.rect.right = self.player2.rect.left
+                self.create_particles(self.ball.rect.centerx, 
+                                    self.ball.rect.centery, RED)
+        
+        # Проверка голов
+        if self.ball.rect.left <= 0:
+            self.player2.score += 1
+            self.reset_ball()
+            if self.player2.score >= self.max_score:
+                self.winner = "Игрок 2"
+                self.state = GameState.GAME_OVER
+                
+        elif self.ball.rect.right >= SCREEN_WIDTH:
+            self.player1.score += 1
+            self.reset_ball()
+            if self.player1.score >= self.max_score:
+                self.winner = "Игрок 1"
+                self.state = GameState.GAME_OVER
+                
+        # Обновление частиц
+        for particle in self.particles[:]:
+            particle.update()
+            if particle.life <= 0:
+                self.particles.remove(particle)
+                
+    def reset_ball(self):
+        self.ball.reset(SCREEN_WIDTH//2 - BALL_SIZE//2, 
+                       SCREEN_HEIGHT//2 - BALL_SIZE//2)
+        # Даем мяч тому, кто пропустил гол
+        if self.player2.score > self.player1.score:
+            self.ball.dx = BALL_SPEED_X
+        else:
+            self.ball.dx = -BALL_SPEED_X
+            
+    def reset_game(self):
+        self.player1.score = 0
+        self.player2.score = 0
+        self.player1.reset_position(30, SCREEN_HEIGHT//2 - PADDLE_HEIGHT//2)
+        self.player2.reset_position(SCREEN_WIDTH - 30 - PADDLE_WIDTH, 
+                                   SCREEN_HEIGHT//2 - PADDLE_HEIGHT//2)
+        self.reset_ball()
+        self.winner = None
+        
+    def start_game(self):
+        self.reset_game()
+        self.state = GameState.PLAYING
+        
+    def create_particles(self, x, y, color, count=10):
+        import random
+        for _ in range(count):
+            particle = Particle(x, y, color)
+            particle.vx = random.uniform(-3, 3)
+            particle.vy = random.uniform(-3, 3)
+            self.particles.append(particle)
+            
+    def draw_menu(self):
+        self.screen.fill(BLACK)
+        
+        # Заголовок
+        title = self.font_large.render("PONG BATTLE", True, YELLOW)
+        title_rect = title.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT//4))
+        self.screen.blit(title, title_rect)
+        
+        # Информация
+        info = self.font_medium.render("Аркадная игра для двух игроков", True, WHITE)
+        info_rect = info.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT//4 + 60))
+        self.screen.blit(info, info_rect)
+        
+        # Управление
+        controls_y = SCREEN_HEIGHT//2 - 50
+        player1_text = self.font_small.render("Игрок 1: W (вверх) / S (вниз)", True, BLUE)
+        player1_rect = player1_text.get_rect(center=(SCREEN_WIDTH//2, controls_y))
+        self.screen.blit(player1_text, player1_rect)
+        
+        player2_text = self.font_small.render("Игрок 2: Стрелки вверх/вниз", True, RED)
+        player2_rect = player2_text.get_rect(center=(SCREEN_WIDTH//2, controls_y + 40))
+        self.screen.blit(player2_text, player2_rect)
+        
+        # Управление игрой
+        controls_text = self.font_small.render("P - пауза | ESC - меню", True, GRAY)
+        controls_rect = controls_text.get_rect(center=(SCREEN_WIDTH//2, controls_y + 100))
+        self.screen.blit(controls_text, controls_rect)
+        
+        # Старт
+        start_text = self.font_medium.render("Нажмите ПРОБЕЛ для начала", True, GREEN)
+        start_rect = start_text.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT - 100))
+        self.screen.blit(start_text, start_rect)
+        
+        # Максимальный счет
+        score_text = self.font_small.render(f"Игра до {self.max_score} очков", True, GRAY)
+        score_rect = score_text.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT - 50))
+        self.screen.blit(score_text, score_rect)
+        
+    def draw_game(self):
+        # Центральная линия
+        for y in range(0, SCREEN_HEIGHT, 30):
+            pygame.draw.rect(self.screen, GRAY, 
+                           (SCREEN_WIDTH//2 - 5, y, 10, 15))
+            
+        # Счет
+        score1 = self.font_large.render(str(self.player1.score), True, BLUE)
+        score1_rect = score1.get_rect(center=(SCREEN_WIDTH//4, 50))
+        self.screen.blit(score1, score1_rect)
+        
+        score2 = self.font_large.render(str(self.player2.score), True, RED)
+        score2_rect = score2.get_rect(center=(3*SCREEN_WIDTH//4, 50))
+        self.screen.blit(score2, score2_rect)
+        
+        # Разделитель счета
+        vs_text = self.font_medium.render("VS", True, WHITE)
+        vs_rect = vs_text.get_rect(center=(SCREEN_WIDTH//2, 50))
+        self.screen.blit(vs_text, vs_rect)
+        
+        # Объекты игры
+        self.player1.draw(self.screen)
+        self.player2.draw(self.screen)
+        self.ball.draw(self.screen)
+        
+        # Частицы
+        for particle in self.particles:
+            particle.draw(self.screen)
+            
+    def draw_pause(self):
+        pause_text = self.font_large.render("ПАУЗА", True, YELLOW)
+        pause_rect = pause_text.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT//2))
+        self.screen.blit(pause_text, pause_rect)
+        
+        continue_text = self.font_small.render("Нажмите P для продолжения", True, WHITE)
+        continue_rect = continue_text.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT//2 + 60))
+        self.screen.blit(continue_text, continue_rect)
+        
+    def draw_game_over(self):
+        # Полупрозрачный фон
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        overlay.set_alpha(128)
+        overlay.fill(BLACK)
+        self.screen.blit(overlay, (0, 0))
+        
+        game_over_text = self.font_large.render("ИГРА ОКОНЧЕНА", True, YELLOW)
+        game_over_rect = game_over_text.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT//3))
+        self.screen.blit(game_over_text, game_over_rect)
+        
+        winner_text = self.font_large.render(f"Победитель: {self.winner}!", True, GREEN)
+        winner_rect = winner_text.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT//2))
+        self.screen.blit(winner_text, winner_rect)
+        
+        restart_text = self.font_medium.render("ПРОБЕЛ - Новая игра  |  ESC - Меню", True, WHITE)
+        restart_rect = restart_text.get_rect(center=(SCREEN_WIDTH//2, SCREEN_HEIGHT - 100))
+        self.screen.blit(restart_text, restart_rect)
+        
+    def draw(self):
+        if self.state == GameState.MENU:
+            self.draw_menu()
+        elif self.state == GameState.PLAYING:
+            self.draw_game()
+        elif self.state == GameState.PAUSED:
+            self.draw_game()
+            self.draw_pause()
+        elif self.state == GameState.GAME_OVER:
+            self.draw_game()
+            self.draw_game_over()
+            
+        pygame.display.flip()
+        
+    def run(self):
+        running = True
+        while running:
+            running = self.handle_events()
+            self.update()
+            self.draw()
+            self.clock.tick(FPS)
+            
+        pygame.quit()
+        sys.exit()
+
+if __name__ == "__main__":
+    game = Game()
+game.run()
